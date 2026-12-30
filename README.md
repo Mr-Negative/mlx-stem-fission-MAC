@@ -2,8 +2,8 @@
 
 An unofficial [MLX](https://github.com/ml-explore/mlx) port of Meta's
 [Stem Fission](https://github.com/facebookresearch/stem-fission), which splits a song into vocals, drums,
-bass and other. Meta's PyTorch code needed more memory than my 16 GB M1 MacBook Pro has. This version fits,
-and its output is practically the same.
+bass and other. **It lets you run the large model on an M1 Mac with 16 GB of memory.** Meta's original PyTorch code
+asked for about 26 GB on the same Mac and did not run. The output is practically the same as Meta's.
 
 This is a side project and is not affiliated with Meta. The weights are not included; the script downloads
 them from Meta's [Hugging Face page](https://huggingface.co/facebook/stem-fission).
@@ -12,20 +12,14 @@ them from Meta's [Hugging Face page](https://huggingface.co/facebook/stem-fissio
 
 All times are from an M1 MacBook Pro (16 GB, macOS 15).
 
-### Against Meta's PyTorch code: `v1-Large`
+### The large model on 16 GB
 
-Bass, one 8-second chunk, 1 pass:
+Meta's original code processes everything in one go and has no option to split the work, so `v1-Large` does not fit
+in 16 GB. This port runs it with a peak of **9.3 GB** of GPU memory (one stem). One 8-second chunk takes 47 s per
+stem at `high` quality; times for whole songs are [below](#a-whole-song-with-v1-large-high-or-highest).
 
-| | Meta's code (PyTorch, MPS, 32-bit) | This port (MLX, float16) |
-|---|---|---|
-| Separator | 373.9 s | **14.6 s** |
-| Audio encoder | 2.5 s | 1.8 s |
-| Peak GPU memory | 18.5 GB | **9.3 GB** |
-
-That is about 25x faster, but **mostly because Meta's code ran out of memory here**, not because MLX computes 25x
-faster. Only its attention ran in slices in this test. When whole blocks run in slices, Meta's code fits easily: the
-de-reverb model below has a network of about the same size, and there the gap is **1.6x**. Expect something similar
-for `v1-Large` when memory is not the limit.
+To compare the two on this Mac, my comparison script cuts Meta's work into slices. **That slicing is not part of
+Meta's code.** It does not change the output, only the memory needed.
 
 ### Against Meta's PyTorch code: `v1-Small`
 
@@ -39,13 +33,13 @@ All four stems at once, one 8-second chunk:
 | Peak GPU memory | 9.8 GB | **4.5 GB** |
 | 5-minute song (estimate) | about 8 min | **about 6 min** |
 
-Here Meta's code fits in memory (attention still ran in slices), so this is a fair comparison of speed.
+Here Meta's code fits in memory (its attention ran in slices), so this is a fair comparison of speed.
 `v1-Small` is about 30x faster than `v1-Large` at `high` with all its stems.
 Meta recommends it for fast results and calls `v1-Large` its highest quality model.
 
 ### Against Meta's PyTorch code: `dereverb-v1-Large`
 
-One 8-second chunk, with whole blocks of Meta's code running in slices:
+One 8-second chunk, with Meta's code cut into slices by my comparison script:
 
 | | Meta's code (PyTorch, MPS, 32-bit) | This port (MLX, float16) |
 |---|---|---|
@@ -55,7 +49,9 @@ One 8-second chunk, with whole blocks of Meta's code running in slices:
 | Peak GPU memory | **4.5 GB** | 9.3 GB |
 | 5-minute file (estimate) | about 33 min | **about 20 min** |
 
-The sliced version of Meta's code needs less memory than this port, which does not slice anything.
+Meta's code only gets down to 4.5 GB because of the added slices. This network is about the same size as one
+`v1-Large` stem, so expect a similar speed difference there. This port can also work in slices (`--slice`,
+experimental, identical output in a CPU test, not measured on a Mac yet).
 
 ### Which number format (`v1-Large`)
 
@@ -180,6 +176,7 @@ downloaded to `~/.cache/stem-fission` on first use.
 | `--quality` | `medium`, `high` or `highest` (see above). Not used by the dereverb model, which has a single pass. |
 | `--passes`, `--overlap` | Set the two parts of the quality setting separately. `--overlap 1.25` needs 48 chunks instead of 76 for 5 minutes; I have not judged its sound yet. |
 | `--skip-silence` | Chunks with a peak below this level are skipped (default −90 dBFS) |
+| `--slice N` | Experimental: process N sequences at a time to need less memory (try 64). The default is all at once. |
 | `--fp32`, `--bfloat16` | Use another number format instead of float16 |
 | `--weights-dir`, `--output-dir` | Folders for the weights and the output |
 | `--max-chunks N`, `--debug` | Process only the first N chunks / print timings |

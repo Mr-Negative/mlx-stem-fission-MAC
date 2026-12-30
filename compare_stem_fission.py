@@ -6,6 +6,7 @@ Variants, each run in its own process so that memory is measured cleanly:
   mlx-bf16   stem_fission_mlx_fast.py, bfloat16
   mlx-fp32   stem_fission_mlx_fast.py, 32-bit
   mlx-fp16   stem_fission_mlx_fast.py, float16 (its default)
+  mlx-slice  the same, with its --slice option
 
 Meta's code needs too much memory for a 16 GB Mac because every block processes all
 sequences at once. Here it gets two changes that do not alter the maths: the transformer
@@ -31,7 +32,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 SR = 44100
-VARIANTS = ("facebook", "mlx-bf16", "mlx-fp32", "mlx-fp16")
+VARIANTS = ("facebook", "mlx-bf16", "mlx-fp32", "mlx-fp16", "mlx-slice")
 FULL_PASSES = {"v1-Large": 3, "v1-Small": 1, "dereverb-v1-Large": 1}  # refinement passes at --quality high
 # chunks for a 5-minute file at overlap 2 (the dereverb model does not extend the edges)
 SONG_CHUNKS = {"v1-Large": 76, "v1-Small": 76, "dereverb-v1-Large": 74}
@@ -133,8 +134,9 @@ def run_mlx(args, chunk, variant):
     module_spec = importlib.util.spec_from_file_location("stem_fission_mlx", script)
     port = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(port)
-    port.KERNEL_OPTIONS.update(fast_norm=True, fast_rope=True)
-    dtype = {"mlx-bf16": mx.bfloat16, "mlx-fp32": mx.float32, "mlx-fp16": mx.float16}[variant]
+    port.KERNEL_OPTIONS.update(fast_norm=True, fast_rope=True, slice=args.mlx_slice if variant == "mlx-slice" else 0)
+    dtype = {"mlx-bf16": mx.bfloat16, "mlx-fp32": mx.float32, "mlx-fp16": mx.float16,
+             "mlx-slice": mx.float16}[variant]
 
     names, _ = pick_separator(port.CONFIGS[args.model]["separators"], args.stem)
     encoder, separators = port.load_model(args.model, (args.stem,), args.weights_dir, dtype)
@@ -204,6 +206,7 @@ def main():
                         help="use the first chunk of a song as the separators see it (mirrored start), not --start")
     parser.add_argument("--seconds", type=float, default=8.0, help="chunk length (the model's own is 8)")
     parser.add_argument("--slice", type=int, default=32, help="sequences per slice in Meta's code; smaller = less memory; 0 = off")
+    parser.add_argument("--mlx-slice", type=int, default=64, help="sequences per slice for mlx-slice (default 64)")
     parser.add_argument("--device", default="mps", help="PyTorch device for Meta's code")
     parser.add_argument("--output-dir", type=Path, default=Path("stem-fission-comparison"))
     parser.add_argument("--worker", help=argparse.SUPPRESS)

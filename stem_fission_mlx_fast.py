@@ -65,6 +65,7 @@ KERNEL_OPTIONS = {
     "fast_rope": True,
     "force_fused_attention": False,
     "cache_rope": False,
+    "slice": 0,  # sequences per slice; 0 = all at once
 }
 _ROPE_CACHE = {}
 
@@ -179,6 +180,15 @@ def _scaled_dot_product_attention(q, k, v, *, scale, mask=None):
                 "scaled_dot_product_attention supports force_fused (MLX 0.32.2 or newer)."
             ) from exc
     return mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, mask=mask)
+
+
+def _in_slices(function, x, axis):
+    """Run function on slices of x along an axis whose entries do not depend on each other."""
+    size, length = KERNEL_OPTIONS["slice"], x.shape[axis]
+    if not size or length <= size:
+        return function(x)
+    parts = mx.split(x, list(range(size, length, size)), axis=axis)
+    return mx.concatenate([function(part) for part in parts], axis=axis)
 
 
 def _linear(x, layer):
@@ -362,13 +372,13 @@ class AxialLayer(nn.Module):
         if profile:
             z=self.time(z,time_rope,profile=True,label=f'{label} time')
         else:
-            z=self.time(z,time_rope)
+            z=_in_slices(lambda part: self.time(part,time_rope),z,0)  # one sequence per band
         z=z.reshape(b,n,t,d).transpose(0,2,1,3)
         z=z.reshape(b*t,n,d)
         if profile:
             z=self.band(z,band_rope,profile=True,label=f'{label} band')
         else:
-            z=self.band(z,band_rope)
+            z=_in_slices(lambda part: self.band(part,band_rope),z,0)  # one sequence per frame
         return z.reshape(b,t,n,d)
 
 
@@ -427,7 +437,7 @@ class SpectralEncoder(nn.Module):
         # [B,C,T,F] -> NHWC
         x=self.conv_in(spectrum.transpose(0,2,3,1))
         x=self.norm_in(x)
-        x=self.attention(x)
+        x=_in_slices(self.attention,x,1)  # frames are independent here
         x=self.conv_out(x)
         return self.norm_out(x)
 
@@ -440,7 +450,7 @@ class SpectralDecoder(nn.Module):
         self.conv_out=nn.Conv2d(d,channels,kernel_size=3,padding=1)
     def __call__(self,x):
         z=self.conv_in(x)
-        z=self.attention(z)
+        z=_in_slices(self.attention,z,1)
         return self.conv_out(z).transpose(0,3,1,2)
 
 
@@ -647,6 +657,7 @@ class Separator(nn.Module):
                 if residual.shape[1] < x.shape[1]:
                     residual=mx.pad(residual,((0,0),(0,x.shape[1]-residual.shape[1]),(0,0),(0,0)))
                 x=x+residual[:,:x.shape[1]]
+                if KERNEL_OPTIONS["slice"]: mx.eval(x)  # free this layer's memory before the next one
                 if profile or pass_profile:
                     mx.eval(x)
                     label=(f'axial layer {i+1}/{len(self.layers)} (stride {next_stride})' if profile
@@ -894,6 +905,8 @@ def main():
     precision_group.add_argument('--fp32', dest='precision', action='store_const', const='fp32',
                                  help='use 32-bit weights and inference (reference)')
     p.set_defaults(precision='fp16')
+    p.add_argument('--slice',type=int,default=0,metavar='N',
+                   help='experimental: process N sequences at a time to need less memory (try 64; default 0 = all at once)')
     p.add_argument('--max-chunks',type=int,default=None,
                    help='process only the first N chunks (writes a partial-length test output)')
     p.add_argument('--debug',action='store_true',help='print stage timings and tensor/audio diagnostics')
@@ -913,6 +926,8 @@ def main():
     a.compile_encoder=a.compile is not None
     a.fast_norm=a.fast_rope=not a.manual_kernels
     total_started=time.perf_counter(); spec=CONFIGS[a.model]
+    if a.slice < 0: p.error('--slice must be 0 or more')
+    if a.slice and a.compile_axial_stack: p.error('--slice and --compile-axial-stack cannot be combined')
     if a.max_chunks is not None and a.max_chunks < 1:
         p.error('--max-chunks must be at least 1')
     wanted=tuple(a.stems or spec['stems'])
@@ -951,6 +966,7 @@ def main():
         "fast_rope": a.fast_rope,
         "force_fused_attention": a.force_fused_attention,
         "cache_rope": a.cache_rope,
+        "slice": a.slice,
     })
     _ROPE_CACHE.clear()
     if a.fast_norm and not hasattr(mx.fast, "rms_norm"):
