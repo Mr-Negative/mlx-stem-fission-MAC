@@ -238,5 +238,5 @@ Stem Fission and its weights are by Meta, released under the MIT license; see th
 [PupuM2D](https://github.com/sizigi/PupuM2D), also under the MIT license. This port is MIT licensed too, see
 [LICENSE](LICENSE).
 
-The port and this documentation were made with the help of AI assistants. The M1 numbers were measured on my
-own Mac.
+This project was made with **AI-augmented programming**: the code and this documentation were written with the help
+of AI. The M1 numbers were measured on my own Mac.
