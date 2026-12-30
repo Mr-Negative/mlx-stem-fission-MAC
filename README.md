@@ -15,11 +15,23 @@ All times are from an M1 MacBook Pro (16 GB, macOS 15).
 ### The large model on 16 GB
 
 Meta's original code processes everything in one go and has no option to split the work, so `v1-Large` does not fit
-in 16 GB. This port runs it with a peak of **9.3 GB** of GPU memory (one stem). One 8-second chunk takes 47 s per
-stem at `high` quality; times for whole songs are [below](#a-whole-song-with-v1-large-high-or-highest).
+in 16 GB. This port runs it, and with `--slice 64` it needs only **5.9 GB** of GPU memory, at the same speed.
 
-To compare the two on this Mac, my comparison script cuts Meta's work into slices. **That slicing is not part of
+To compare the two on this Mac, my comparison script cuts Meta's work into slices too. **That slicing is not part of
 Meta's code.** It does not change the output, only the memory needed.
+
+Bass, one 8-second chunk, 1 pass:
+
+| | Meta's code + my slicing (PyTorch, MPS, 32-bit) | This port (MLX, float16) | This port with `--slice 64` |
+|---|---|---|---|
+| Separator | 23.49 s | 14.75 s | **14.77 s** |
+| Audio encoder | 2.34 s | 1.74 s | 1.73 s |
+| Total | 25.83 s | 16.49 s | **16.50 s (1.6x faster)** |
+| Peak GPU memory | 5.8 GB | 9.2 GB | **5.9 GB** |
+| 5-minute song, one stem, `high` (estimate) | about 1 h 32 min | about 1 h | **about 1 h** |
+
+At `high` quality (3 passes), one 8-second chunk takes 47 s per stem; more song times are
+[below](#a-whole-song-with-v1-large-high-or-highest).
 
 ### Against Meta's PyTorch code: `v1-Small`
 
@@ -49,9 +61,7 @@ One 8-second chunk, with Meta's code cut into slices by my comparison script:
 | Peak GPU memory | **4.5 GB** | 9.3 GB |
 | 5-minute file (estimate) | about 33 min | **about 20 min** |
 
-Meta's code only gets down to 4.5 GB because of the added slices. This network is about the same size as one
-`v1-Large` stem, so expect a similar speed difference there. This port can also work in slices (`--slice`,
-experimental, identical output in a CPU test, not measured on a Mac yet).
+Meta's code only gets down to 4.5 GB because of the added slices. This port ran without `--slice` here.
 
 ### Which number format (`v1-Large`)
 
@@ -154,7 +164,7 @@ weights and to prepare the audio. Meta's code is only needed to [repeat the comp
 
 ```bash
 # three stems with the large model
-python stem_fission_mlx_fast.py song.wav --model v1-Large --stems vocals drums bass --quality high
+python stem_fission_mlx_fast.py song.wav --model v1-Large --stems vocals drums bass --quality high --slice 64
 
 # quick test: only the first two chunks, with timings
 python stem_fission_mlx_fast.py song.wav --model v1-Large --stems drums --quality high --max-chunks 2 --debug
@@ -176,7 +186,7 @@ downloaded to `~/.cache/stem-fission` on first use.
 | `--quality` | `medium`, `high` or `highest` (see above). Not used by the dereverb model, which has a single pass. |
 | `--passes`, `--overlap` | Set the two parts of the quality setting separately. `--overlap 1.25` needs 48 chunks instead of 76 for 5 minutes; I have not judged its sound yet. |
 | `--skip-silence` | Chunks with a peak below this level are skipped (default −90 dBFS) |
-| `--slice N` | Experimental: process N sequences at a time to need less memory (try 64). The default is all at once. |
+| `--slice N` | Process N sequences at a time to need less memory. Recommended for `v1-Large`: `--slice 64` (5.9 instead of 9.2 GB, same speed, same output). Off by default. |
 | `--fp32`, `--bfloat16` | Use another number format instead of float16 |
 | `--weights-dir`, `--output-dir` | Folders for the weights and the output |
 | `--max-chunks N`, `--debug` | Process only the first N chunks / print timings |
@@ -192,14 +202,16 @@ python compare_stem_fission.py song.wav --stem bass --variants facebook mlx-fp16
 
 Add `--model v1-Small` or `--model dereverb-v1-Large` to compare the other models.
 The weights must already be in that folder. Meta's code runs in slices so that it needs less memory; on a CPU
-the sliced output was identical to the original. The `v1-Large` and
-`v1-Small` numbers above were made with an earlier version of this script that sliced only the attention step.
+the sliced output was identical to the original. The `v1-Small`
+numbers above were made with an earlier version of this script that sliced only the attention step.
+Add `mlx-slice` to `--variants` to measure this port with slicing.
 
 ## Not tested yet
 
 - How well `dereverb-v1-Large` removes reverb: it was measured on a full song, not on isolated vocals
 - A whole song from start to finish; the song times are calculated
-- M2 and newer Macs. Results are welcome as an issue.
+- `--slice` with the small and de-reverb models on a Mac GPU
+- M2 and newer Macs, and Macs with 8 GB. Results are welcome as an issue.
 
 ## Tried and not faster (M1, bfloat16)
 

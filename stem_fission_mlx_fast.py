@@ -906,7 +906,7 @@ def main():
                                  help='use 32-bit weights and inference (reference)')
     p.set_defaults(precision='fp16')
     p.add_argument('--slice',type=int,default=0,metavar='N',
-                   help='experimental: process N sequences at a time to need less memory (try 64; default 0 = all at once)')
+                   help='process N sequences at a time to need less memory; 64 is a good value for v1-Large (default 0 = all at once)')
     p.add_argument('--max-chunks',type=int,default=None,
                    help='process only the first N chunks (writes a partial-length test output)')
     p.add_argument('--debug',action='store_true',help='print stage timings and tensor/audio diagnostics')
