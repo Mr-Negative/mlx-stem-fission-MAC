@@ -5,8 +5,8 @@ Variants, each run in its own process so that memory is measured cleanly:
   facebook   Meta's own code and weights in PyTorch, 32-bit, on the Mac GPU (MPS)
   mlx-bf16   stem_fission_mlx_fast.py, bfloat16
   mlx-fp32   stem_fission_mlx_fast.py, 32-bit
-  mlx-fp16   stem_fission_mlx_fast.py, float16 (its default)
-  mlx-slice  the same, with its --slice option
+  mlx-fp16   stem_fission_mlx_fast.py, float16, without slicing (--slice 0)
+  mlx-slice  the same with slicing, which is that script's default
 
 Meta's code needs too much memory for a 16 GB Mac because every block processes all
 sequences at once. Here it gets two changes that do not alter the maths: the transformer
