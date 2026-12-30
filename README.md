@@ -82,9 +82,11 @@ Estimates for a 5-minute song in float16, calculated from the 47.3 s per chunk a
 
 Difference from the reference as signal-to-noise ratio (SNR). Higher is closer.
 
-**On the M1**, this port in float16 against Meta's PyTorch code in 32-bit (one 8-second chunk, 1 pass):
+**On the M1**, this port in float16 against Meta's PyTorch code **on the same Mac GPU (MPS) in 32-bit** (one
+8-second chunk, 1 pass). On CUDA, Meta's code uses bfloat16 by default, so the difference from a CUDA result would
+not be the same, see [Compared with CUDA](#compared-with-cuda):
 
-| Model and stem | SNR | Level (RMS), Meta | Level (RMS), this port |
+| Model and stem | SNR vs Meta, 32-bit on MPS | Level (RMS), Meta | Level (RMS), this port |
 |---|---|---|---|
 | `v1-Large`, bass | **54.0 dB** | 0.107517 | 0.107428 |
 | `v1-Small`, all four stems (level: drums) | **59.5 dB** | 0.197664 | 0.197710 |
@@ -108,8 +110,8 @@ Meta's code uses **bfloat16** by default on NVIDIA GPUs and 32-bit everywhere el
 
 | | Format | Difference from 32-bit |
 |---|---|---|
-| Meta's code on CUDA | bfloat16 | about 44 dB (emulated, drums) |
-| This port on a Mac | float16 | 58.6 dB (emulated, drums), 54.0 dB (M1, bass) |
+| Meta's code on CUDA | bfloat16 | `v1-Large` about 44 dB, `v1-Small` about 47 dB (both emulated) |
+| This port on a Mac | float16 | `v1-Large` 54.0 dB, `v1-Small` 59.5 dB (both on the M1) |
 
 - By these numbers, float16 on the Mac is **closer to the exact 32-bit result** than bfloat16. It keeps
   10 bits of fraction, bfloat16 only 7.
