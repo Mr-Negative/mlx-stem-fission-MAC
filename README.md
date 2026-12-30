@@ -8,14 +8,14 @@ and its output is practically the same.
 This is a side project and is not affiliated with Meta. The weights are not included; the script downloads
 them from Meta's [Hugging Face page](https://huggingface.co/facebook/stem-fission).
 
-> **Coming soon:** M1 speed and accuracy results for the small model (`v1-Small`) and the de-reverb model
-> (`dereverb-v1-Large`). Both already work in the script, but so far they were only checked on a CPU.
+> **Coming soon:** M1 speed and accuracy results for the de-reverb model (`dereverb-v1-Large`). It already works
+> in the script, but so far it was only checked on a CPU.
 
 ## Speed
 
-All times are from an M1 MacBook Pro (16 GB, macOS 15) with the `v1-Large` model.
+All times are from an M1 MacBook Pro (16 GB, macOS 15).
 
-### Against Meta's PyTorch code
+### Against Meta's PyTorch code: `v1-Large`
 
 Bass, one 8-second chunk, 1 pass:
 
@@ -29,7 +29,23 @@ That is about 25x faster **on this machine**, largely because Meta's code did no
 With enough memory the gap would be much smaller. Meta's code was already helped here: attention ran in
 slices, and the encoder was unloaded before the separator started.
 
-### Which number format
+### Against Meta's PyTorch code: `v1-Small`
+
+All four stems at once, one 8-second chunk:
+
+| | Meta's code (PyTorch, MPS, 32-bit) | This port (MLX, float16) |
+|---|---|---|
+| Separator | 5.46 s | **3.50 s** |
+| Audio encoder | 1.16 s | 0.94 s |
+| Total | 6.62 s | **4.44 s (1.5x faster)** |
+| Peak GPU memory | 9.8 GB | **4.5 GB** |
+| 5-minute song (estimate) | about 8 min | **about 6 min** |
+
+Here Meta's code fits in memory (attention still ran in slices), so this is the fairer comparison of pure speed.
+`v1-Small` is about 30x faster than `v1-Large` at `high` with all its stems.
+Meta recommends it for fast results and calls `v1-Large` its highest quality model.
+
+### Which number format (`v1-Large`)
 
 Drums, `--quality high` (3 passes), second chunk of the run:
 
@@ -43,7 +59,7 @@ The bfloat16 row comes from an earlier version of this script with the same opti
 the encoder was unusually slow in this chunk (10.1 s instead of 2.8 s), so the separator column is the fairer
 comparison: float16 is 1.6x faster than 32-bit.
 
-### A whole song: `high` or `highest`
+### A whole song with `v1-Large`: `high` or `highest`
 
 Estimates for a 5-minute song in float16, calculated from the 47.3 s per chunk above:
 
@@ -66,12 +82,12 @@ Estimates for a 5-minute song in float16, calculated from the 47.3 s per chunk a
 
 Difference from the reference as signal-to-noise ratio (SNR). Higher is closer.
 
-**On the M1**, against Meta's PyTorch code in 32-bit (bass, 8 s, 1 pass):
+**On the M1**, this port in float16 against Meta's PyTorch code in 32-bit (one 8-second chunk, 1 pass):
 
-| | SNR | Output level (RMS) |
-|---|---|---|
-| Meta's code | reference | 0.107517 |
-| This port, float16 | **54.0 dB** | 0.107428 |
+| Model and stem | SNR | Level (RMS), Meta | Level (RMS), this port |
+|---|---|---|---|
+| `v1-Large`, bass | **54.0 dB** | 0.107517 | 0.107428 |
+| `v1-Small`, all four stems (level: drums) | **59.5 dB** | 0.197664 | 0.197710 |
 
 **On a CPU**, with the real weights and clips of 0.5–1 second. The 16-bit formats were emulated the way MLX's
 GPU kernels work (16-bit values, 32-bit sums):
@@ -166,7 +182,7 @@ this script that sliced only the attention step.
 
 ## Not tested yet
 
-- `v1-Small` and `dereverb-v1-Large` on a real Mac GPU. Results will be uploaded here.
+- `dereverb-v1-Large` on a real Mac GPU. Results will be uploaded here.
 - A whole song from start to finish; the song times are calculated
 - M2 and newer Macs. Results are welcome as an issue.
 
