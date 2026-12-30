@@ -179,6 +179,11 @@ this script that sliced only the attention step.
 
 ## Credits and license
 
+This port was inspired by my earlier project
+[mlx-separations-experiments](https://github.com/Mr-Negative/mlx-separations-experiments), an MLX runner for
+BS-RoFormer and Mel-Band RoFormer models. The main speed ideas come from there: float16, MLX's fused RMSNorm and
+RoPE, and `mx.compile`. If you use RoFormer models on a Mac, have a look at it too.
+
 Stem Fission and its weights are by Meta, released under the MIT license; see the
 [original repository](https://github.com/facebookresearch/stem-fission) and
 [paper](https://arxiv.org/abs/2612.27694). Meta's audio encoder weights are derived from
