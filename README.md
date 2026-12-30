@@ -15,14 +15,15 @@ All times are from an M1 MacBook Pro (16 GB, macOS 15).
 ### The large model on 16 GB
 
 Meta's original code processes everything in one go and has no option to split the work, so `v1-Large` does not fit
-in 16 GB. This port works in slices by default and needs only **5.9 GB** of GPU memory for one stem.
+in 16 GB. This port works in slices by default and needs only **6.1 GB** of GPU memory for one stem
+(9.2 GB without slices).
 
 To compare the two on this Mac, my comparison script cuts Meta's work into slices too. **That slicing is not part of
 Meta's code.** It does not change the output, only the memory needed.
 
 Bass, one 8-second chunk, 1 pass:
 
-| | Meta's code + my slicing (PyTorch, MPS, 32-bit) | This port without slices (`--slice 0`) | This port, default (`--slice 64`) |
+| | Meta's code + my slicing (PyTorch, MPS, 32-bit) | This port without slices (`--slice 0`) | This port with `--slice 64` |
 |---|---|---|---|
 | Separator | 23.49 s | 14.75 s | **14.77 s** |
 | Audio encoder | 2.34 s | 1.74 s | 1.73 s |
@@ -66,18 +67,20 @@ Meta's code only gets down to 4.5 GB because of the added slices. This port ran 
 
 ### What slicing costs
 
-By default the port processes 64 sequences at a time (`--slice 64`). **The output is identical, sample for sample,**
-with and without slicing, for all three models. It saves a lot of memory for a little time:
+By default the port processes 128 sequences at a time (`--slice 128`). That saves a lot of memory for a little time.
+For `v1-Large`, one stem:
 
-| Model | Memory without slices | Memory, `--slice 64` | Time with slices |
-|---|---|---|---|
-| `v1-Large`, one stem | 9.2 GB | **5.9 GB** | 4–5% more |
-| `dereverb-v1-Large` | 9.3 GB | **5.9 GB** | about 6% more (one short test) |
-| `v1-Small` | 4.5 GB | **2.4 GB** | no slowdown seen (one short test) |
+| | GPU memory | Time per chunk at `high` |
+|---|---|---|
+| `--slice 0` (no slicing) | 9.2 GB | **46.1 s** |
+| **`--slice 128` (default)** | **6.1 GB** | 47.2 s (2% more) |
+| `--slice 64` | 5.9 GB | 47.9 s (4% more) |
 
-The `v1-Large` time comes from two runs of 4 chunks at `high`, in both orders. In the second one, a chunk took 46.1 s
-without slices, 47.2 s with `--slice 128` and 47.9 s with `--slice 64`. If you have enough free memory, `--slice 0`
-is the fastest.
+The other models were measured with `--slice 64` in one short test each: `dereverb-v1-Large` went from 9.3 to 5.9 GB
+(about 6% more time) and `v1-Small` from 4.5 to 2.4 GB (no slowdown seen).
+
+**Slicing does not change the sound.** With `--slice 64` the output of all three models was identical, sample for
+sample. If you have enough free memory, `--slice 0` is the fastest.
 
 ### Which number format (`v1-Large`)
 
@@ -202,7 +205,7 @@ downloaded to `~/.cache/stem-fission` on first use.
 | `--quality` | `medium`, `high` or `highest` (see above). Not used by the dereverb model, which has a single pass. |
 | `--passes`, `--overlap` | Set the two parts of the quality setting separately. `--overlap 1.25` needs 48 chunks instead of 76 for 5 minutes; I have not judged its sound yet. |
 | `--skip-silence` | Chunks with a peak below this level are skipped (default −90 dBFS) |
-| `--slice N` | Process N sequences at a time to need less memory (default 64). `--slice 0` turns it off. Identical output, see [What slicing costs](#what-slicing-costs). |
+| `--slice N` | Process N sequences at a time to need less memory (default 128). `--slice 0` turns it off. Identical output, see [What slicing costs](#what-slicing-costs). |
 | `--fp32`, `--bfloat16` | Use another number format instead of float16 |
 | `--weights-dir`, `--output-dir` | Folders for the weights and the output |
 | `--max-chunks N`, `--debug` | Process only the first N chunks / print timings |

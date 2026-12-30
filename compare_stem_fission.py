@@ -206,7 +206,7 @@ def main():
                         help="use the first chunk of a song as the separators see it (mirrored start), not --start")
     parser.add_argument("--seconds", type=float, default=8.0, help="chunk length (the model's own is 8)")
     parser.add_argument("--slice", type=int, default=32, help="sequences per slice in Meta's code; smaller = less memory; 0 = off")
-    parser.add_argument("--mlx-slice", type=int, default=64, help="sequences per slice for mlx-slice (default 64)")
+    parser.add_argument("--mlx-slice", type=int, default=128, help="sequences per slice for mlx-slice (default 128)")
     parser.add_argument("--device", default="mps", help="PyTorch device for Meta's code")
     parser.add_argument("--output-dir", type=Path, default=Path("stem-fission-comparison"))
     parser.add_argument("--worker", help=argparse.SUPPRESS)

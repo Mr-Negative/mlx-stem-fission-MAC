@@ -11,7 +11,7 @@ Main points:
   * dereverb-v1-Large is supported. It has no refinement passes, so it takes no --quality.
   * --passes and --overlap set the two parts of the quality setting separately.
   * Weights are converted one tensor at a time, which needs much less memory while loading.
-  * The transformer blocks work in slices of 64 sequences, which needs much less memory (--slice).
+  * The transformer blocks work in slices of 128 sequences, which needs much less memory (--slice).
   * Chunks that are silent (peak below --skip-silence dBFS) are not sent through the network.
 
 Usage:
@@ -907,7 +907,7 @@ def main():
                                  help='use 32-bit weights and inference (reference)')
     p.set_defaults(precision='fp16')
     p.add_argument('--slice',type=int,default=None,metavar='N',
-                   help='process N sequences at a time to need less memory (default 64; 0 = all at once)')
+                   help='process N sequences at a time to need less memory (default 128; 0 = all at once, about 2%% faster)')
     p.add_argument('--max-chunks',type=int,default=None,
                    help='process only the first N chunks (writes a partial-length test output)')
     p.add_argument('--debug',action='store_true',help='print stage timings and tensor/audio diagnostics')
@@ -927,7 +927,7 @@ def main():
     a.compile_encoder=a.compile is not None
     a.fast_norm=a.fast_rope=not a.manual_kernels
     total_started=time.perf_counter(); spec=CONFIGS[a.model]
-    if a.slice is None: a.slice = 0 if a.compile_axial_stack else 64
+    if a.slice is None: a.slice = 0 if a.compile_axial_stack else 128
     if a.slice < 0: p.error('--slice must be 0 or more')
     if a.slice and a.compile_axial_stack: p.error('--slice and --compile-axial-stack cannot be combined')
     if a.max_chunks is not None and a.max_chunks < 1:
