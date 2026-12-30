@@ -1,0 +1,189 @@
+# Stem Fission in MLX, for M1 Macs with 16 GB
+
+An unofficial [MLX](https://github.com/ml-explore/mlx) port of Meta's
+[Stem Fission](https://github.com/facebookresearch/stem-fission), which splits a song into vocals, drums,
+bass and other. Meta's PyTorch code needed more memory than my 16 GB M1 MacBook Pro has. This version fits,
+and its output is practically the same.
+
+This is a side project and is not affiliated with Meta. The weights are not included; the script downloads
+them from Meta's [Hugging Face page](https://huggingface.co/facebook/stem-fission).
+
+> **Coming soon:** M1 speed and accuracy results for the small model (`v1-Small`) and the de-reverb model
+> (`dereverb-v1-Large`). Both already work in the script, but so far they were only checked on a CPU.
+
+## Speed
+
+All times are from an M1 MacBook Pro (16 GB, macOS 15) with the `v1-Large` model.
+
+### Against Meta's PyTorch code
+
+Bass, one 8-second chunk, 1 pass:
+
+| | Meta's code (PyTorch, MPS, 32-bit) | This port (MLX, float16) |
+|---|---|---|
+| Separator | 373.9 s | **14.6 s** |
+| Audio encoder | 2.5 s | 1.8 s |
+| Peak GPU memory | 18.5 GB | **9.3 GB** |
+
+That is about 25x faster **on this machine**, largely because Meta's code did not fit in 16 GB of memory.
+With enough memory the gap would be much smaller. Meta's code was already helped here: attention ran in
+slices, and the encoder was unloaded before the separator started.
+
+### Which number format
+
+Drums, `--quality high` (3 passes), second chunk of the run:
+
+| Format | Time per chunk | Separator only |
+|---|---|---|
+| **float16 (default)** | **47.3 s** | **44.8 s** |
+| bfloat16 | 56.9 s | 54.6 s (average of 7 chunks) |
+| 32-bit | 82.0 s | 71.7 s |
+
+The bfloat16 row comes from an earlier version of this script with the same optimizations. In the 32-bit run
+the encoder was unusually slow in this chunk (10.1 s instead of 2.8 s), so the separator column is the fairer
+comparison: float16 is 1.6x faster than 32-bit.
+
+### A whole song: `high` or `highest`
+
+Estimates for a 5-minute song in float16, calculated from the 47.3 s per chunk above:
+
+| | `medium` | `high` | `highest` |
+|---|---|---|---|
+| Passes per chunk | 1 | 3 | 3 |
+| Chunks covering each moment | 2 | 2 | 4 |
+| Chunks in total | 76 | 76 | 153 |
+| One stem | about 20 min | about 1 h | about 2 h |
+| Vocals + drums + bass | about 1 h | about 2 h 50 min | about 5 h 50 min |
+
+- `high` and `highest` run the same network with the same 3 passes. `highest` only averages twice as many
+  overlapping chunks, so it takes twice as long.
+- Averaging more chunks can help where chunks disagree, for example at the start of a song. I have not
+  measured how much better it sounds.
+- `high` is a good starting point. Try `highest` on a short clip and use it if you hear a difference.
+- `v1-Large` defaults to `highest`, as in Meta's code, so add `--quality high` for the shorter time.
+
+## Results: how close is the output?
+
+Difference from the reference as signal-to-noise ratio (SNR). Higher is closer.
+
+**On the M1**, against Meta's PyTorch code in 32-bit (bass, 8 s, 1 pass):
+
+| | SNR | Output level (RMS) |
+|---|---|---|
+| Meta's code | reference | 0.107517 |
+| This port, float16 | **54.0 dB** | 0.107428 |
+
+**On a CPU**, with the real weights and clips of 0.5–1 second. The 16-bit formats were emulated the way MLX's
+GPU kernels work (16-bit values, 32-bit sums):
+
+| Model | 32-bit port vs Meta | float16 vs 32-bit | bfloat16 vs 32-bit |
+|---|---|---|---|
+| `v1-Large` drums, 1 pass | 107.8 dB | **58.6 dB** | 43.8 dB |
+| `v1-Large` drums, 3 passes | 137.3 dB | **78.6 dB** | – |
+| `v1-Small` | 126.0 dB | **68.5 dB** | 46.8 dB |
+| `dereverb-v1-Large` | 99.2 dB | **56.3 dB** | – |
+
+These numbers show that the port does the same thing as Meta's code. They do not measure how good the
+separation itself is.
+
+## Compared with CUDA
+
+Meta's code uses **bfloat16** by default on NVIDIA GPUs and 32-bit everywhere else.
+
+| | Format | Difference from 32-bit |
+|---|---|---|
+| Meta's code on CUDA | bfloat16 | about 44 dB (emulated, drums) |
+| This port on a Mac | float16 | 58.6 dB (emulated, drums), 54.0 dB (M1, bass) |
+
+- By these numbers, float16 on the Mac is **closer to the exact 32-bit result** than bfloat16. It keeps
+  10 bits of fraction, bfloat16 only 7.
+- bfloat16 makes sense on CUDA: recent NVIDIA GPUs support it natively, and it can hold much larger numbers,
+  so it does not overflow.
+- The M1 GPU has no native bfloat16, but it has fast float16.
+- **Not tested on a real NVIDIA GPU.** The bfloat16 number is emulated, and there is no CUDA speed here.
+
+## Why float16 failed at first
+
+My first float16 test sounded broken: only 3 dB SNR. The cause was a hand-written RMSNorm. It squares its
+input, and in float16 anything above 256 overflows when squared (the largest float16 value is 65504).
+
+MLX's `mx.fast.rms_norm` does this step in 32-bit internally. With it, the same emulated test went from
+**8.1 dB to 58.6 dB**. If a model breaks in float16, check its normalization layers first.
+
+## Usage
+
+You need an Apple Silicon Mac and Python 3.10 or newer.
+
+```bash
+pip install mlx torch torchaudio numpy soundfile
+```
+
+You do not need to install Meta's `stem-fission` package: the model is rebuilt in MLX inside
+`stem_fission_mlx_fast.py`, and only Meta's weights are downloaded on first use. PyTorch is used to read the
+weights and to prepare the audio. Meta's code is only needed to [repeat the comparison](#repeat-the-comparison).
+
+```bash
+# three stems with the large model
+python stem_fission_mlx_fast.py song.wav --model v1-Large --stems vocals drums bass --quality high
+
+# quick test: only the first two chunks, with timings
+python stem_fission_mlx_fast.py song.wav --model v1-Large --stems drums --quality high --max-chunks 2 --debug
+
+# small model, all four stems
+python stem_fission_mlx_fast.py song.wav --model v1-Small
+
+# remove reverb from isolated vocals
+python stem_fission_mlx_fast.py vocals.wav --model dereverb-v1-Large
+```
+
+The output is saved next to the input as `song_drums.wav` and so on, as 32-bit float WAV. The weights are
+downloaded to `~/.cache/stem-fission` on first use.
+
+| Option | Meaning |
+|---|---|
+| `--model` | `v1-Small` (default), `v1-Large` or `dereverb-v1-Large` |
+| `--stems` | Stems to save. With `v1-Large`, each of vocals, drums and bass is a separate network, so fewer stems means less time. `other` is what remains, so it needs all three. |
+| `--quality` | `medium`, `high` or `highest` (see above). Not used by the dereverb model, which has a single pass. |
+| `--passes`, `--overlap` | Set the two parts of the quality setting separately. `--overlap 1.25` needs 48 chunks instead of 76 for 5 minutes; I have not judged its sound yet. |
+| `--skip-silence` | Chunks with a peak below this level are skipped (default −90 dBFS) |
+| `--fp32`, `--bfloat16` | Use another number format instead of float16 |
+| `--weights-dir`, `--output-dir` | Folders for the weights and the output |
+| `--max-chunks N`, `--debug` | Process only the first N chunks / print timings |
+
+## Repeat the comparison
+
+`compare_stem_fission.py` runs Meta's code and this port on the same chunk, and prints speed, memory and SNR:
+
+```bash
+git clone https://github.com/facebookresearch/stem-fission
+python compare_stem_fission.py song.wav --stem bass --variants facebook mlx-fp16 --weights-dir ~/.cache/stem-fission
+```
+
+Add `--model v1-Small` or `--model dereverb-v1-Large` to compare the other models.
+The weights must already be in that folder. Meta's code runs in slices so that it needs less memory; on a CPU
+the sliced output was identical to the original. The M1 numbers above were made with an earlier version of
+this script that sliced only the attention step.
+
+## Not tested yet
+
+- `v1-Small` and `dereverb-v1-Large` on a real Mac GPU. Results will be uploaded here.
+- A whole song from start to finish; the song times are calculated
+- M2 and newer Macs. Results are welcome as an issue.
+
+## Tried and not faster (M1, bfloat16)
+
+- A custom Metal kernel for the feed-forward layers: about 1.8x slower or worse
+- 8-bit weights in the feed-forward layers: about 15% slower
+- Forcing the fused attention kernel, caching RoPE, compiling all layers as one graph: no gain
+- Joining the q/k/v and gate projections: identical output, no gain
+
+## Credits and license
+
+Stem Fission and its weights are by Meta, released under the MIT license; see the
+[original repository](https://github.com/facebookresearch/stem-fission) and
+[paper](https://arxiv.org/abs/2612.27694). Meta's audio encoder weights are derived from
+[PupuM2D](https://github.com/sizigi/PupuM2D), also under the MIT license. This port is MIT licensed too, see
+[LICENSE](LICENSE).
+
+The port and this documentation were made with the help of AI assistants. The M1 numbers were measured on my
+own Mac.

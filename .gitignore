@@ -1,0 +1,9 @@
+# weights, audio and the clone of the original code
+*.pt
+*.wav
+*.flac
+*.mp3
+stem-fission/
+stem-fission-comparison/
+__pycache__/
+.DS_Store
