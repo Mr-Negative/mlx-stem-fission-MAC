@@ -79,8 +79,9 @@ For `v1-Large`, one stem:
 The other models were measured with `--slice 64` in one short test each: `dereverb-v1-Large` went from 9.3 to 5.9 GB
 (about 6% more time) and `v1-Small` from 4.5 to 2.4 GB (no slowdown seen).
 
-**Slicing does not change the sound.** With `--slice 64` the output of all three models was identical, sample for
-sample. If you have enough free memory, `--slice 0` is the fastest.
+**Slicing does not change the sound.** 16 seconds of `v1-Large` bass at `high` were identical, sample for sample, with
+`--slice 0`, `64` and `128`. The other two models were also identical with `--slice 64`. If you have enough free
+memory, `--slice 0` is the fastest.
 
 ### Which number format (`v1-Large`)
 
