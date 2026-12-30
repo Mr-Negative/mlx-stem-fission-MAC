@@ -83,8 +83,7 @@ Estimates for a 5-minute song in float16, calculated from the 47.3 s per chunk a
 Difference from the reference as signal-to-noise ratio (SNR). Higher is closer.
 
 **On the M1**, this port in float16 against Meta's PyTorch code **on the same Mac GPU (MPS) in 32-bit** (one
-8-second chunk, 1 pass). On CUDA, Meta's code uses bfloat16 by default, so the difference from a CUDA result would
-not be the same, see [Compared with CUDA](#compared-with-cuda):
+8-second chunk, 1 pass). 32-bit is the reference because it rounds the least:
 
 | Model and stem | SNR vs Meta, 32-bit on MPS | Level (RMS), Meta | Level (RMS), this port |
 |---|---|---|---|
@@ -106,6 +105,10 @@ separation itself is.
 
 ## Compared with CUDA
 
+**CUDA is faster, not better.** A modern NVIDIA GPU should be much faster than an M1, but it runs the same model
+with the same weights, so the separation is not better there. The only difference is tiny rounding, and there
+float16 on the Mac is even slightly closer to the exact result.
+
 Meta's code uses **bfloat16** by default on NVIDIA GPUs and 32-bit everywhere else.
 
 | | Format | Difference from 32-bit |
@@ -113,8 +116,8 @@ Meta's code uses **bfloat16** by default on NVIDIA GPUs and 32-bit everywhere el
 | Meta's code on CUDA | bfloat16 | `v1-Large` about 44 dB, `v1-Small` about 47 dB (both emulated) |
 | This port on a Mac | float16 | `v1-Large` 54.0 dB, `v1-Small` 59.5 dB (both on the M1) |
 
-- By these numbers, float16 on the Mac is **closer to the exact 32-bit result** than bfloat16. It keeps
-  10 bits of fraction, bfloat16 only 7.
+- float16 is closer to 32-bit because it keeps 10 bits of fraction, bfloat16 only 7. Both differences are so small
+  that I would not expect anyone to hear them.
 - bfloat16 makes sense on CUDA: recent NVIDIA GPUs support it natively, and it can hold much larger numbers,
   so it does not overflow.
 - The M1 GPU has no native bfloat16, but it has fast float16.
