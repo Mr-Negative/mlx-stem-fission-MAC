@@ -34,7 +34,9 @@ def run(tmp_path, monkeypatch):
 
     def fake_load(name, wanted, *args):
         fake_load.calls += 1
-        return FakeNetwork(), {names: FakeNetwork() for names in port.CONFIGS[name]["separators"]}
+        spec = port.CONFIGS[name]
+        return FakeNetwork(), {names: FakeNetwork() for names in spec["separators"]
+                               if spec["residual"] in wanted or set(names) & set(wanted)}
 
     fake_load.calls = 0
     monkeypatch.setattr(port, "separate_chunk", fake_chunk)
@@ -112,6 +114,58 @@ def test_download_checks_the_hash(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="damaged"):
         port.download_weight("model-00000000.pt", weights)
     assert [p.name for p in weights.iterdir()] == [good]
+
+
+def interrupt_after(monkeypatch, count):
+    """Makes the run stop, as with Ctrl-C, after this many chunks; returns the list of computed chunks."""
+    compute, computed = port.separate_chunk, []
+
+    def chunk(audio, encoder, separators, *args, **kwargs):
+        if len(computed) == count:
+            raise KeyboardInterrupt
+        computed.append(next(iter(separators)))
+        return compute(audio, encoder, separators, *args, **kwargs)
+
+    monkeypatch.setattr(port, "separate_chunk", chunk)
+    return computed
+
+
+LARGE = ("--model", "v1-Large", "--quality", "high")  # 20 s are 6 chunks per stem
+
+
+def test_each_stem_is_saved_when_it_is_done(run, monkeypatch, tmp_path):
+    interrupt_after(monkeypatch, 13)
+    with pytest.raises(SystemExit, match="Stopped"):
+        run(noise(20, 44100), 44100, *LARGE)
+    assert {p.name for p in tmp_path.iterdir()} == {"song.wav", "song_vocals.wav", "song_drums.wav"}
+
+
+def test_resume_continues_with_identical_output(run, monkeypatch, tmp_path):
+    audio = noise(20, 48000)
+    expected = run(audio, 48000, *LARGE)
+    for path in tmp_path.glob("song_*.wav"):
+        path.unlink()
+    with monkeypatch.context() as patch:
+        interrupt_after(patch, 8)
+        with pytest.raises(SystemExit, match="Run the same command again"):
+            run(audio, 48000, *LARGE, "--resume")
+    (folder,) = tmp_path.glob("*.partial")
+    # the test writes the song again for every run, so its file header (a time stamp) may differ
+    damaged = folder / "drums_00001.npy"
+    damaged.write_bytes(damaged.read_bytes()[:1000])
+
+    computed = interrupt_after(monkeypatch, None)
+    # neither a short test nor other settings may touch the saved chunks
+    run(audio, 48000, *LARGE, "--resume", "--max-chunks", "2", "--stems", "vocals")
+    assert computed == []
+    run(audio, 48000, "--model", "v1-Large", "--quality", "medium", "--resume", "--stems", "vocals")
+    assert computed == [("vocals",)] * 6
+    computed.clear()
+    stems = run(audio, 48000, *LARGE, "--resume")
+    assert computed == [("drums",)] * 5 + [("bass",)] * 6
+    assert not list(tmp_path.glob("*.partial"))
+    for name, (data, _) in expected.items():
+        np.testing.assert_array_equal(stems[name][0], data)
 
 
 SMALL = dict(dim=16, heads=2, bands=6, spectral_dim=8, spectral_heads=2, feature_layers=2)

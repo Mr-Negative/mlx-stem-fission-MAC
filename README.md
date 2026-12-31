@@ -107,7 +107,7 @@ Estimates for a 5-minute song in float16, calculated from the 47.3 s per chunk a
 | Chunks covering each moment | 2 | 2 | 4 |
 | Chunks in total | 76 | 76 | 153 |
 | One stem | about 20 min | about 1 h | about 2 h |
-| Vocals + drums + bass | about 1 h | about 2 h 50 min | about 5 h 50 min |
+| Vocals + drums + bass | about 1 h | about 3 h | about 6 h |
 
 - `high` and `highest` run the same network with the same 3 passes. `highest` only averages twice as many
   overlapping chunks, so it takes twice as long.
@@ -196,6 +196,18 @@ python stem_fission_mlx_fast.py song.wav --model v1-Small
 python stem_fission_mlx_fast.py vocals.wav --model dereverb-v1-Large
 ```
 
+Each stem is saved as soon as it is done, so an interruption only costs the stem in progress (`other` and `reverb` come
+last, because they are what remains). To lose no more than one chunk, add `--resume` from the start and run the same
+command again after an interruption:
+
+```bash
+python stem_fission_mlx_fast.py song.wav --model v1-Large --stems vocals drums bass --resume
+```
+
+It keeps the finished chunks in a `.partial` folder in the output folder, about 2.8 MB per chunk and stem (roughly
+1.3 GB for three stems of a 5-minute song at `highest`), and deletes them when all stems are saved. If you change the
+song or a setting that affects the sound, it starts from the beginning.
+
 While it runs, the script shows when it started, how long it has been running, and an estimate of when it will be done
 (the times here are examples):
 
@@ -215,6 +227,7 @@ downloaded to `~/.cache/stem-fission` on first use.
 | `--passes`, `--overlap` | Set the two parts of the quality setting separately. `--overlap 1.25` needs 48 chunks instead of 76 for 5 minutes; I have not judged its sound yet. |
 | `--skip-silence` | Chunks with a peak below this level are skipped (default −90 dBFS) |
 | `--slice N` | Process N sequences at a time to need less memory (default 128). `--slice 0` turns it off. Identical output, see [What slicing costs](#what-slicing-costs). |
+| `--resume` | Keep finished chunks and continue from them after an interruption (off by default) |
 | `--fp32`, `--bfloat16` | Use another number format instead of float16 |
 | `--weights-dir`, `--output-dir` | Folders for the weights and the output |
 | `--max-chunks N`, `--debug` | Process only the first N chunks / print timings |

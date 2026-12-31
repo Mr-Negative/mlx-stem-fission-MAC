@@ -13,6 +13,7 @@ Main points:
   * Weights are converted one tensor at a time, which needs much less memory while loading.
   * The transformer blocks work in slices of 128 sequences, which needs much less memory (--slice).
   * Chunks that are silent (peak below --skip-silence dBFS) are not sent through the network.
+  * Each stem is saved as soon as it is done. --resume also keeps every chunk, to continue after an interruption.
 
 Usage:
   python stem_fission_mlx_fast.py song.wav --model v1-Large --stems drums --quality high
@@ -865,8 +866,45 @@ def remaining_seconds(chunk_times,chunks_left):
     return sum(recent)/len(recent)*chunks_left if recent else None
 
 
-def separate_song(audio,encoder,separators,passes,overlap,extend_edges,debug=False,profile=False,profile_passes=False,max_chunks=None,silence_peak=0.0):
-    """Every stem the separators return; shorter than the audio if max_chunks ends before it does."""
+class ChunkStore:
+    """Finished chunks on disk, so that an interrupted run can continue (--resume).
+
+    The folder name contains a hash of the input's samples and of every setting that changes the
+    sound, so chunks of different songs or settings are never mixed.
+    """
+    def __init__(self,out,song,audio,rate,model,settings):
+        digest=hashlib.sha256(repr((model,CONFIGS[model]['enc_file'],rate,settings)).encode())
+        digest.update(np.ascontiguousarray(audio))  # not the file itself: its tags do not matter
+        self.folder=out/f'{song}_{model}_{digest.hexdigest()[:12]}.partial'
+        self.folder.mkdir(exist_ok=True)
+
+    def _path(self,names,idx): return self.folder/f"{'-'.join(names)}_{idx:05d}.npy"
+
+    def load(self,names,idx,shape):
+        """The saved chunk, or None if there is no usable one."""
+        try: data=np.load(self._path(names,idx),allow_pickle=False)
+        except (OSError,ValueError,EOFError): return None
+        return data if data.shape==shape and data.dtype==np.float32 else None
+
+    def save(self,names,idx,data):
+        path=self._path(names,idx); tmp=path.with_suffix('.tmp')
+        with open(tmp,'wb') as file: np.save(file,data)
+        tmp.replace(path)  # an interruption never leaves half a chunk under the final name
+
+    def has(self,names,idx): return self._path(names,idx).exists()
+
+    def remove(self,separators):
+        """Delete the chunks of these separators, and the folder if nothing else is in it."""
+        for names in separators:
+            for path in self.folder.glob(f"{'-'.join(names)}_*"): path.unlink()
+        if not any(self.folder.iterdir()): self.folder.rmdir()
+
+
+def separate_song(audio,encoder,separators,passes,overlap,extend_edges,debug=False,profile=False,profile_passes=False,max_chunks=None,silence_peak=0.0,store=None):
+    """Run one separator after the other over the song and yield its stems as soon as they are done.
+
+    The stems are shorter than the audio if max_chunks ends before it does.
+    """
     n=audio.shape[-1]; hop=int(CHUNK/overlap); margin=CHUNK-hop
     padding=margin if extend_edges and n>2*margin else 0
     if extend_edges: starts=list(range(0,padding+n,hop))
@@ -879,51 +917,63 @@ def separate_song(audio,encoder,separators,passes,overlap,extend_edges,debug=Fal
             raise ValueError('--max-chunks must be at least 1')
     processed_end=min(padded.shape[-1], starts[-1]+CHUNK)
     processed_length=max(0,min(n,processed_end-padding))
-    separator_names=[s for names in separators for s in names]
-    total=np.zeros((len(separator_names),2,padded.shape[-1]),np.float32)
-    weight=np.zeros(padded.shape[-1],np.float32)
     fade=CHUNK//10 if overlap>1 else 0
     silent=[float(np.max(np.abs(padded[:,start:start+CHUNK])))<=silence_peak for start in starts]
-    skipped=sum(silent)
+    skipped=sum(silent); chunks=len(starts)*len(separators)
+    # chunks that still have to go through the network, for the ETA
+    pending={(names,idx) for names in separators for idx in range(1,len(starts)+1)
+             if not silent[idx-1] and not (store and store.has(names,idx))}
     chunk_times=[]; song_started=time.perf_counter()
     # one line that updates itself in a terminal; separate lines in a log or with --debug
     live=sys.stdout.isatty() and not (debug or profile or profile_passes)
-    print(f'Separating {len(starts)} chunk(s)'+(f', {skipped} of them silent (skipped)' if skipped else '')
+    print(f'Separating {len(starts)} chunk(s)'+(f' for each of {len(separators)} stems' if len(separators)>1 else '')
+          +(f', {skipped} of them silent (skipped)' if skipped else '')
           +'; the ETA appears after the first one',flush=True)
-    for idx,start in enumerate(starts,1):
-        end=min(start+CHUNK,padded.shape[-1]); chunk=padded[:,start:end]
-        chunk_started=time.perf_counter()
-        if silent[idx-1]:
-            estimates=np.zeros((len(separator_names),2,end-start),np.float32)
-        else:
-            estimates=separate_chunk(chunk,encoder,separators,passes,extend_edges,debug=debug,profile=profile,profile_passes=profile_passes)
-        if not np.isfinite(estimates).all():
-            raise SystemExit(f'\nThe model returned invalid numbers (NaN or infinity) in chunk {idx}, so nothing was saved. '
-                             'Check that the input file is intact, or try --fp32.')
-        if debug: print(f'  chunk {idx}/{len(starts)} wall time: {time.perf_counter()-chunk_started:.2f}s')
-        win=np.ones(end-start,np.float32)
-        if fade:
-            if start>0: win[:min(fade,len(win))]=np.linspace(0,1,fade,dtype=np.float32)[:len(win)]
-            if end<padded.shape[-1]: win[-min(fade,len(win)):]=np.linspace(1,0,fade,dtype=np.float32)[-min(fade,len(win)):]
-        total[:,:,start:end]+=estimates*win[None,None,:]
-        weight[start:end]+=win
-        del estimates
-        mx.clear_cache()
-        if not silent[idx-1]: chunk_times.append(time.perf_counter()-chunk_started)
-        progress=f'Chunk {idx}/{len(starts)} ({100*idx//len(starts)}%) | running {format_duration(time.perf_counter()-song_started)}'
-        left=remaining_seconds(chunk_times,len(starts)-idx-sum(silent[idx:]))
-        if idx<len(starts) and left is not None:
-            progress+=f' | left about {format_duration(left)} | ETA {format_clock(time.time()+left)}'
-        if live:
-            width=shutil.get_terminal_size().columns-1  # a wrapped line could not be updated in place
-            print('\r'+progress[:width].ljust(width),end='',flush=True)
-        else: print(progress,flush=True)
-    if live: print()
-    total=total[:,:,:processed_end]
-    weight=weight[:processed_end]
-    total/=np.maximum(weight[None,None,:],1e-8)
-    total=total[:,:,padding:padding+processed_length]
-    return {name:total[i] for i,name in enumerate(separator_names)}
+    if store:
+        done=(len(starts)-skipped)*len(separators)-len(pending)
+        print(f'Resuming: {done} of {chunks-skipped*len(separators)} chunks are already done' if done
+              else 'No saved chunks for this song with these settings; starting from the beginning',flush=True)
+    for number,(names,separator) in enumerate(separators.items()):
+        total=np.zeros((len(names),2,padded.shape[-1]),np.float32)
+        weight=np.zeros(padded.shape[-1],np.float32)
+        for idx,start in enumerate(starts,1):
+            end=min(start+CHUNK,padded.shape[-1]); chunk=padded[:,start:end]
+            shape=(len(names),2,end-start); chunk_started=time.perf_counter()
+            pending.discard((names,idx))
+            if silent[idx-1]: estimates=np.zeros(shape,np.float32)
+            else:
+                estimates=store.load(names,idx,shape) if store else None
+                if estimates is None:
+                    estimates=separate_chunk(chunk,encoder,{names:separator},passes,extend_edges,debug=debug,profile=profile,profile_passes=profile_passes)
+                    if not np.isfinite(estimates).all():
+                        raise SystemExit(f"\nThe model returned invalid numbers (NaN or infinity) for {', '.join(names)} in chunk {idx}, "
+                                         'so this stem was not saved. Check that the input file is intact, or try --fp32.')
+                    if store: store.save(names,idx,estimates)
+                    mx.clear_cache()
+                    chunk_times.append(time.perf_counter()-chunk_started)
+            if debug: print(f'  chunk {idx}/{len(starts)} wall time: {time.perf_counter()-chunk_started:.2f}s')
+            win=np.ones(end-start,np.float32)
+            if fade:
+                if start>0: win[:min(fade,len(win))]=np.linspace(0,1,fade,dtype=np.float32)[:len(win)]
+                if end<padded.shape[-1]: win[-min(fade,len(win)):]=np.linspace(1,0,fade,dtype=np.float32)[-min(fade,len(win)):]
+            total[:,:,start:end]+=estimates*win[None,None,:]
+            weight[start:end]+=win
+            del estimates
+            finished=number*len(starts)+idx
+            progress=(f'{names[0]} ({number+1} of {len(separators)}): ' if len(separators)>1 else '')
+            progress+=f'Chunk {idx}/{len(starts)} ({100*finished//chunks}%) | running {format_duration(time.perf_counter()-song_started)}'
+            left=remaining_seconds(chunk_times,len(pending))
+            if finished<chunks and left is not None:
+                progress+=f' | left about {format_duration(left)} | ETA {format_clock(time.time()+left)}'
+            if live:
+                width=shutil.get_terminal_size().columns-1  # a wrapped line could not be updated in place
+                print('\r'+progress[:width].ljust(width),end='',flush=True)
+            else: print(progress,flush=True)
+        if live: print()
+        total=total[:,:,:processed_end]
+        total/=np.maximum(weight[None,None,:processed_end],1e-8)
+        total=total[:,:,padding:padding+processed_length]
+        yield {name:total[i] for i,name in enumerate(names)}
 
 
 def resample(audio,source_rate,target_rate):
@@ -932,23 +982,29 @@ def resample(audio,source_rate,target_rate):
         rolloff=0.95,resampling_method='sinc_interp_kaiser',beta=14.77).numpy()
 
 
-def finish_stems(estimates,original,rate,length,wanted,residual,debug=False):
-    """Bring the stems back to the input's sample rate and length, and add the residual.
+def save_stems(estimates,original,rate,resampled_length,wanted,residual,path_for,debug=False):
+    """Write every stem as soon as it is done, at the input's sample rate and length.
 
     As in the reference, the residual is the original input minus the stems at the input's own
-    rate, so that all stems add up to the input. ``length`` counts the samples to keep.
+    rate, so that all stems add up to the input. It needs every other stem, so it comes last.
     """
-    result={}
-    for name,data in estimates.items():
-        data=resample(data,SR,rate)[:,:length]
-        result[name]=np.pad(data,((0,0),(0,length-data.shape[-1])))
-    if residual and residual in wanted:
-        result[residual]=original[:,:length]-sum(result.values())
-    if debug:
-        for name in wanted:
-            arr=result[name]
-            print(f'  final {name}: shape={arr.shape}, RMS={np.sqrt(np.mean(arr.astype(np.float64)**2)):.6f}, peak={np.max(np.abs(arr)):.6f}')
-    return {name:result[name] for name in wanted}
+    def write(name,data):
+        if debug:
+            print(f'  final {name}: shape={data.shape}, RMS={np.sqrt(np.mean(data.astype(np.float64)**2)):.6f}, peak={np.max(np.abs(data)):.6f}')
+        path=path_for(name)
+        sf.write(path,data.T,rate,subtype='FLOAT'); print('Saved',path,flush=True)
+
+    length=original.shape[-1]; subtract=0
+    for stems in estimates:
+        for name,data in stems.items():
+            if data.shape[-1]<resampled_length:  # stopped early by --max-chunks
+                length=min(length,data.shape[-1]*rate//SR)
+            if name not in wanted and residual not in wanted: continue
+            data=resample(data,SR,rate)[:,:length]
+            data=np.pad(data,((0,0),(0,length-data.shape[-1])))
+            if name in wanted: write(name,data)
+            if residual in wanted: subtract=subtract+data
+    if residual in wanted: write(residual,original[:,:length]-subtract)
 
 
 def main():
@@ -975,6 +1031,9 @@ def main():
     p.set_defaults(precision='fp16')
     p.add_argument('--slice',type=int,default=None,metavar='N',
                    help='process N sequences at a time to need less memory (default 128; 0 = all at once, about 2%% faster)')
+    p.add_argument('--resume',action='store_true',
+                   help='keep finished chunks in a .partial folder in the output folder, and continue from them '
+                        'when the same command is run again after an interruption')
     p.add_argument('--max-chunks',type=int,default=None,
                    help='process only the first N chunks (writes a partial-length test output)')
     p.add_argument('--debug',action='store_true',help='print stage timings and tensor/audio diagnostics')
@@ -1069,17 +1128,16 @@ def main():
         for sep in seps.values():
             sep.enable_compile(compile_level, axial_stack=a.compile_axial_stack)
     stage=time.perf_counter()
-    estimates=separate_song(audio,enc,seps,passes,overlap,spec['extend_edges'],debug=a.debug,profile=a.profile,profile_passes=a.profile_passes,max_chunks=a.max_chunks,silence_peak=silence_peak)
-    print(f'Separation total: {time.perf_counter()-stage:.2f}s')
-    save_started=time.perf_counter()
-    processed=next(iter(estimates.values())).shape[-1]
-    length=original.shape[-1]
-    if processed<audio.shape[-1]: length=min(length,processed*sr//SR)  # stopped early by --max-chunks
-    stems=finish_stems(estimates,original,sr,length,wanted,spec['residual'],debug=a.debug)
-    for name,data in stems.items():
-        path=out/f'{Path(a.audio).stem}_{name}.wav'
-        sf.write(path,data.T,sr,subtype='FLOAT'); print('Saved',path)
-    print(f'Output writing: {time.perf_counter()-save_started:.2f}s')
+    store=ChunkStore(out,Path(a.audio).stem,original,sr,a.model,(passes,overlap,a.precision,a.skip_silence,a.manual_kernels)) if a.resume else None
+    estimates=separate_song(audio,enc,seps,passes,overlap,spec['extend_edges'],debug=a.debug,profile=a.profile,profile_passes=a.profile_passes,max_chunks=a.max_chunks,silence_peak=silence_peak,store=store)
+    try:
+        save_stems(estimates,original,sr,audio.shape[-1],wanted,spec['residual'],
+                   lambda name: out/f'{Path(a.audio).stem}_{name}.wav',debug=a.debug)
+    except KeyboardInterrupt:
+        raise SystemExit('\nStopped. '+('Run the same command again to continue.' if store
+                         else 'Stems listed as saved are complete; use --resume to be able to continue within a stem.'))
+    if store and a.max_chunks is None: store.remove(seps)  # a short test keeps the chunks for the full run
+    print(f'Separation and saving: {time.perf_counter()-stage:.2f}s')
     total_time=time.perf_counter()-total_started
     print(time.strftime('Finished: %Y-%m-%d %H:%M:%S')+f' (took {format_duration(total_time)})')
     print(f'TOTAL: {total_time:.2f}s')
