@@ -210,7 +210,7 @@ downloaded to `~/.cache/stem-fission` on first use.
 | Option | Meaning |
 |---|---|
 | `--model` | `v1-Small` (default), `v1-Large` or `dereverb-v1-Large` |
-| `--stems` | Stems to save. With `v1-Large`, each of vocals, drums and bass is a separate network, so fewer stems means less time. `other` is what remains, so it needs all three. |
+| `--stems` | Stems to save. With `v1-Large`, each of vocals, drums and bass is a separate network, so fewer stems means less time. `other` is what remains, so it needs all three. `v1-Small` always computes all four, so choosing fewer only saves files, not time. |
 | `--quality` | `medium`, `high` or `highest` (see above). Not used by the dereverb model, which has a single pass. |
 | `--passes`, `--overlap` | Set the two parts of the quality setting separately. `--overlap 1.25` needs 48 chunks instead of 76 for 5 minutes; I have not judged its sound yet. |
 | `--skip-silence` | Chunks with a peak below this level are skipped (default −90 dBFS) |
@@ -233,6 +233,16 @@ The weights must already be in that folder. Meta's code runs in slices so that i
 the sliced output was identical to the original. The `v1-Small`
 numbers above were made with an earlier version of this script that sliced only the attention step.
 Add `mlx-slice` to `--variants` to measure this port with slicing.
+
+## Tests
+
+The tests need no weights and no GPU. They compare small random networks with Meta's code (skipped unless it is cloned
+as above) and check the handling of files, sample rates and stems:
+
+```bash
+pip install pytest
+python -m pytest tests
+```
 
 ## Not tested yet
 

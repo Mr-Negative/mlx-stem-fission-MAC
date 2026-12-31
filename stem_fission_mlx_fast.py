@@ -24,10 +24,10 @@ Weights are downloaded from the official Hugging Face repository into
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
 import os
 import shutil
-import struct
 import sys
 import time
 import urllib.request
@@ -721,9 +721,20 @@ def _torch_to_mlx_state(module, state, compute_dtype=mx.float32):
 def download_weight(filename,weights_dir):
     weights_dir.mkdir(parents=True,exist_ok=True); path=weights_dir/filename
     if not path.exists():
-        url=BASE+filename; tmp=path.with_suffix(path.suffix+".part")
-        print(f"Downloading {filename} …")
-        urllib.request.urlretrieve(url,tmp); tmp.replace(path)
+        tmp=path.with_suffix(path.suffix+".part"); live=sys.stdout.isatty()
+        print(f"Downloading {filename} …",flush=True)
+        digest=hashlib.sha256(); done=0
+        with urllib.request.urlopen(BASE+filename) as response, open(tmp,'wb') as file:
+            size=int(response.headers.get('Content-Length') or 0)
+            while block:=response.read(1<<20):
+                file.write(block); digest.update(block); done+=len(block)
+                if live and size: print(f'\r  {done/1e6:.0f} of {size/1e6:.0f} MB ({100*done//size}%)',end='',flush=True)
+        if live and size: print()
+        # as in the reference, the file name ends with the start of the file's SHA-256 hash
+        if not digest.hexdigest().startswith(path.stem.rsplit('-',1)[-1]):
+            tmp.unlink()
+            raise SystemExit(f'{filename} was damaged or cut off during the download; please try again')
+        tmp.replace(path)
     return path
 
 
@@ -854,7 +865,8 @@ def remaining_seconds(chunk_times,chunks_left):
     return sum(recent)/len(recent)*chunks_left if recent else None
 
 
-def separate_song(audio,encoder,separators,wanted,residual,passes,overlap,extend_edges,debug=False,profile=False,profile_passes=False,max_chunks=None,silence_peak=0.0):
+def separate_song(audio,encoder,separators,passes,overlap,extend_edges,debug=False,profile=False,profile_passes=False,max_chunks=None,silence_peak=0.0):
+    """Every stem the separators return; shorter than the audio if max_chunks ends before it does."""
     n=audio.shape[-1]; hop=int(CHUNK/overlap); margin=CHUNK-hop
     padding=margin if extend_edges and n>2*margin else 0
     if extend_edges: starts=list(range(0,padding+n,hop))
@@ -885,6 +897,9 @@ def separate_song(audio,encoder,separators,wanted,residual,passes,overlap,extend
             estimates=np.zeros((len(separator_names),2,end-start),np.float32)
         else:
             estimates=separate_chunk(chunk,encoder,separators,passes,extend_edges,debug=debug,profile=profile,profile_passes=profile_passes)
+        if not np.isfinite(estimates).all():
+            raise SystemExit(f'\nThe model returned invalid numbers (NaN or infinity) in chunk {idx}, so nothing was saved. '
+                             'Check that the input file is intact, or try --fp32.')
         if debug: print(f'  chunk {idx}/{len(starts)} wall time: {time.perf_counter()-chunk_started:.2f}s')
         win=np.ones(end-start,np.float32)
         if fade:
@@ -908,9 +923,27 @@ def separate_song(audio,encoder,separators,wanted,residual,passes,overlap,extend
     weight=weight[:processed_end]
     total/=np.maximum(weight[None,None,:],1e-8)
     total=total[:,:,padding:padding+processed_length]
-    result={name:total[i] for i,name in enumerate(separator_names)}
+    return {name:total[i] for i,name in enumerate(separator_names)}
+
+
+def resample(audio,source_rate,target_rate):
+    if source_rate==target_rate: return audio
+    return torchaudio.functional.resample(torch.from_numpy(audio),source_rate,target_rate,lowpass_filter_width=64,
+        rolloff=0.95,resampling_method='sinc_interp_kaiser',beta=14.77).numpy()
+
+
+def finish_stems(estimates,original,rate,length,wanted,residual,debug=False):
+    """Bring the stems back to the input's sample rate and length, and add the residual.
+
+    As in the reference, the residual is the original input minus the stems at the input's own
+    rate, so that all stems add up to the input. ``length`` counts the samples to keep.
+    """
+    result={}
+    for name,data in estimates.items():
+        data=resample(data,SR,rate)[:,:length]
+        result[name]=np.pad(data,((0,0),(0,length-data.shape[-1])))
     if residual and residual in wanted:
-        result[residual]=audio[:,:processed_length]-sum(result.values())
+        result[residual]=original[:,:length]-sum(result.values())
     if debug:
         for name in wanted:
             arr=result[name]
@@ -971,8 +1004,6 @@ def main():
     if not wanted: p.error('select at least one stem')
     if unknown:=set(wanted)-set(spec['stems']):
         p.error(f"{a.model} has the stems {', '.join(spec['stems'])}, not {', '.join(sorted(unknown))}")
-    if a.model=='v1-Small' and set(wanted)!=set(spec['stems']):
-        p.error('v1-Small is a joint four-stem model; it does not support pruning individual outputs')
     quality=a.quality or spec['default_quality']
     if spec['default_quality'] is None:
         if a.quality: p.error(f'{a.model} has a single pass, so it takes no --quality; use --overlap 2 or --overlap 4')
@@ -1012,17 +1043,21 @@ def main():
         p.error('--fast-rope is unavailable in this MLX build (mx.fast.rope missing)')
     kernel_modes = ','.join(k for k,v in KERNEL_OPTIONS.items() if v) or 'off'
     print(f"Model {a.model}; stems={','.join(wanted)}; quality={quality}; passes={passes}; overlap={overlap:g}; MLX={mx.default_device()}; precision={a.precision}; profile={a.profile}; profile_passes={a.profile_passes}; compile={a.compile or 'off'}; compile_encoder={a.compile_encoder}; compile_axial_stack={a.compile_axial_stack}; kernel_opts={kernel_modes}; max_chunks={a.max_chunks or 'all'}")
+    # Find problems with the files now, not after hours of processing.
+    out=Path(a.output_dir or Path(a.audio).parent)
+    if not Path(a.audio).is_file(): p.error(f'{a.audio} is not a file')
+    try: out.mkdir(parents=True,exist_ok=True)
+    except OSError as error: p.error(f'cannot create the output folder {out}: {error.strerror}')
+    if not os.access(out,os.W_OK): p.error(f'cannot write to the output folder {out}; choose another one with --output-dir')
     # Read audio; keep input mono/stereo only as the reference does.
     stage=time.perf_counter()
-    audio,sr=sf.read(a.audio,dtype='float32',always_2d=True)
-    if audio.shape[1] not in (1,2): p.error('input must be mono or stereo')
-    original_length=audio.shape[0]
-    audio=audio.T
-    if sr!=SR:
-        ten=torch.from_numpy(audio)
-        ten=torchaudio.functional.resample(ten,sr,SR,lowpass_filter_width=64,rolloff=0.95,resampling_method='sinc_interp_kaiser',beta=14.77)
-        audio=ten.numpy()
-    if audio.shape[0]==1: audio=np.repeat(audio,2,axis=0)
+    try: original,sr=sf.read(a.audio,dtype='float32',always_2d=True)
+    except sf.LibsndfileError as error: p.error(f'cannot read {a.audio}: {error.error_string}')
+    if original.shape[1] not in (1,2): p.error('input must be mono or stereo')
+    if not len(original): p.error(f'{a.audio} contains no audio')
+    original=original.T
+    if original.shape[0]==1: original=np.repeat(original,2,axis=0)
+    audio=resample(original,sr,SR)
     print(f'Audio read/resample: {time.perf_counter()-stage:.2f}s')
     stage=time.perf_counter()
     enc,seps=load_model(a.model,wanted,weights,compute_dtype)
@@ -1034,20 +1069,16 @@ def main():
         for sep in seps.values():
             sep.enable_compile(compile_level, axial_stack=a.compile_axial_stack)
     stage=time.perf_counter()
-    stems=separate_song(audio,enc,seps,wanted,spec['residual'],passes,overlap,spec['extend_edges'],debug=a.debug,profile=a.profile,profile_passes=a.profile_passes,max_chunks=a.max_chunks,silence_peak=silence_peak)
+    estimates=separate_song(audio,enc,seps,passes,overlap,spec['extend_edges'],debug=a.debug,profile=a.profile,profile_passes=a.profile_passes,max_chunks=a.max_chunks,silence_peak=silence_peak)
     print(f'Separation total: {time.perf_counter()-stage:.2f}s')
-    out=Path(a.output_dir or Path(a.audio).parent); out.mkdir(parents=True,exist_ok=True)
     save_started=time.perf_counter()
+    processed=next(iter(estimates.values())).shape[-1]
+    length=original.shape[-1]
+    if processed<audio.shape[-1]: length=min(length,processed*sr//SR)  # stopped early by --max-chunks
+    stems=finish_stems(estimates,original,sr,length,wanted,spec['residual'],debug=a.debug)
     for name,data in stems.items():
-        output_rate=SR
-        if sr!=SR:
-            data=torchaudio.functional.resample(torch.from_numpy(data),SR,sr,
-                lowpass_filter_width=64,rolloff=0.95,resampling_method='sinc_interp_kaiser',beta=14.77).numpy()
-            data=data[:,:original_length]
-            if data.shape[-1]<original_length: data=np.pad(data,((0,0),(0,original_length-data.shape[-1])))
-            output_rate=sr
         path=out/f'{Path(a.audio).stem}_{name}.wav'
-        sf.write(path,data.T,output_rate,subtype='FLOAT'); print('Saved',path)
+        sf.write(path,data.T,sr,subtype='FLOAT'); print('Saved',path)
     print(f'Output writing: {time.perf_counter()-save_started:.2f}s')
     total_time=time.perf_counter()-total_started
     print(time.strftime('Finished: %Y-%m-%d %H:%M:%S')+f' (took {format_duration(total_time)})')
