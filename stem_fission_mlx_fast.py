@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import shutil
 import struct
 import sys
 import time
@@ -833,6 +834,26 @@ def separate_chunk(chunk,encoder,separators,passes,extend_edges,debug=False,prof
     return np.concatenate(outs,axis=0)
 
 
+def format_duration(seconds):
+    """Seconds as h:mm:ss, for example 1:05:09."""
+    minutes,seconds=divmod(int(round(max(0,seconds))),60)
+    hours,minutes=divmod(minutes,60)
+    return f'{hours}:{minutes:02d}:{seconds:02d}'
+
+
+def format_clock(timestamp):
+    """Local clock time, with the weekday when it is not today."""
+    moment=time.localtime(timestamp)
+    today=time.localtime()[:3]==moment[:3]
+    return time.strftime('%H:%M' if today else '%a %H:%M',moment)
+
+
+def remaining_seconds(chunk_times,chunks_left):
+    """Estimate from the last chunks; the first one is slower (compiling), so it counts only while it is alone."""
+    recent=(chunk_times[1:] or chunk_times)[-5:]
+    return sum(recent)/len(recent)*chunks_left if recent else None
+
+
 def separate_song(audio,encoder,separators,wanted,residual,passes,overlap,extend_edges,debug=False,profile=False,profile_passes=False,max_chunks=None,silence_peak=0.0):
     n=audio.shape[-1]; hop=int(CHUNK/overlap); margin=CHUNK-hop
     padding=margin if extend_edges and n>2*margin else 0
@@ -850,12 +871,18 @@ def separate_song(audio,encoder,separators,wanted,residual,passes,overlap,extend
     total=np.zeros((len(separator_names),2,padded.shape[-1]),np.float32)
     weight=np.zeros(padded.shape[-1],np.float32)
     fade=CHUNK//10 if overlap>1 else 0
-    skipped=0
+    silent=[float(np.max(np.abs(padded[:,start:start+CHUNK])))<=silence_peak for start in starts]
+    skipped=sum(silent)
+    chunk_times=[]; song_started=time.perf_counter()
+    # one line that updates itself in a terminal; separate lines in a log or with --debug
+    live=sys.stdout.isatty() and not (debug or profile or profile_passes)
+    print(f'Separating {len(starts)} chunk(s)'+(f', {skipped} of them silent (skipped)' if skipped else '')
+          +'; the ETA appears after the first one',flush=True)
     for idx,start in enumerate(starts,1):
         end=min(start+CHUNK,padded.shape[-1]); chunk=padded[:,start:end]
         chunk_started=time.perf_counter()
-        if float(np.max(np.abs(chunk)))<=silence_peak:
-            estimates=np.zeros((len(separator_names),2,end-start),np.float32); skipped+=1
+        if silent[idx-1]:
+            estimates=np.zeros((len(separator_names),2,end-start),np.float32)
         else:
             estimates=separate_chunk(chunk,encoder,separators,passes,extend_edges,debug=debug,profile=profile,profile_passes=profile_passes)
         if debug: print(f'  chunk {idx}/{len(starts)} wall time: {time.perf_counter()-chunk_started:.2f}s')
@@ -865,11 +892,18 @@ def separate_song(audio,encoder,separators,wanted,residual,passes,overlap,extend
             if end<padded.shape[-1]: win[-min(fade,len(win)):]=np.linspace(1,0,fade,dtype=np.float32)[-min(fade,len(win)):]
         total[:,:,start:end]+=estimates*win[None,None,:]
         weight[start:end]+=win
-        print(f"\rChunk {idx}/{len(starts)}",end='',flush=True)
         del estimates
         mx.clear_cache()
-    print()
-    if skipped: print(f'Skipped {skipped} silent chunk(s)')
+        if not silent[idx-1]: chunk_times.append(time.perf_counter()-chunk_started)
+        progress=f'Chunk {idx}/{len(starts)} ({100*idx//len(starts)}%) | running {format_duration(time.perf_counter()-song_started)}'
+        left=remaining_seconds(chunk_times,len(starts)-idx-sum(silent[idx:]))
+        if idx<len(starts) and left is not None:
+            progress+=f' | left about {format_duration(left)} | ETA {format_clock(time.time()+left)}'
+        if live:
+            width=shutil.get_terminal_size().columns-1  # a wrapped line could not be updated in place
+            print('\r'+progress[:width].ljust(width),end='',flush=True)
+        else: print(progress,flush=True)
+    if live: print()
     total=total[:,:,:processed_end]
     weight=weight[:processed_end]
     total/=np.maximum(weight[None,None,:],1e-8)
@@ -927,6 +961,7 @@ def main():
     a.compile_encoder=a.compile is not None
     a.fast_norm=a.fast_rope=not a.manual_kernels
     total_started=time.perf_counter(); spec=CONFIGS[a.model]
+    print(time.strftime('Started: %Y-%m-%d %H:%M:%S'),flush=True)
     if a.slice is None: a.slice = 0 if a.compile_axial_stack else 128
     if a.slice < 0: p.error('--slice must be 0 or more')
     if a.slice and a.compile_axial_stack: p.error('--slice and --compile-axial-stack cannot be combined')
@@ -1014,7 +1049,9 @@ def main():
         path=out/f'{Path(a.audio).stem}_{name}.wav'
         sf.write(path,data.T,output_rate,subtype='FLOAT'); print('Saved',path)
     print(f'Output writing: {time.perf_counter()-save_started:.2f}s')
-    print(f'TOTAL: {time.perf_counter()-total_started:.2f}s')
+    total_time=time.perf_counter()-total_started
+    print(time.strftime('Finished: %Y-%m-%d %H:%M:%S')+f' (took {format_duration(total_time)})')
+    print(f'TOTAL: {total_time:.2f}s')
 
 if __name__=='__main__':
     main()

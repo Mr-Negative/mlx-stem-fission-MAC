@@ -196,6 +196,14 @@ python stem_fission_mlx_fast.py song.wav --model v1-Small
 python stem_fission_mlx_fast.py vocals.wav --model dereverb-v1-Large
 ```
 
+While it runs, the script shows when it started, how long it has been running, and an estimate of when it will be done
+(the times here are examples):
+
+```text
+Started: 2026-12-31 14:02:10
+Chunk 12/76 (15%) | running 0:09:28 | left about 0:50:21 | ETA 15:02
+```
+
 The output is saved next to the input as `song_drums.wav` and so on, as 32-bit float WAV. The weights are
 downloaded to `~/.cache/stem-fission` on first use.
 
