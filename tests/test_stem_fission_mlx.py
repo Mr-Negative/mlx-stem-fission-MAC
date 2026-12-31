@@ -140,6 +140,18 @@ def test_each_stem_is_saved_when_it_is_done(run, monkeypatch, tmp_path):
     assert {p.name for p in tmp_path.iterdir()} == {"song.wav", "song_drums.wav", "song_bass.wav"}
 
 
+@pytest.mark.parametrize("stems, order", [
+    ([], ["drums", "bass", "vocals"]),
+    (["vocals", "drums"], ["vocals", "drums"]),
+    (["bass", "vocals", "drums"], ["bass", "vocals", "drums"]),
+    (["other", "vocals"], ["vocals", "drums", "bass"]),  # the residual needs all three and comes last
+])
+def test_stems_are_separated_in_the_order_given(run, monkeypatch, stems, order):
+    computed = interrupt_after(monkeypatch, None)
+    run(noise(3, 44100), 44100, *LARGE, *(["--stems", *stems] if stems else []))
+    assert computed == [(name,) for name in order]
+
+
 def test_resume_continues_with_identical_output(run, monkeypatch, tmp_path):
     audio = noise(20, 48000)
     expected = run(audio, 48000, *LARGE)

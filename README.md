@@ -196,7 +196,7 @@ python stem_fission_mlx_fast.py song.wav --model v1-Small
 python stem_fission_mlx_fast.py vocals.wav --model dereverb-v1-Large
 ```
 
-`v1-Large` separates drums, then bass, then vocals. Each stem is saved as soon as it is done, so an interruption only costs the stem in progress (`other` and `reverb` come
+`v1-Large` works in the order you give after `--stems`, or drums, bass, vocals if you leave it out. Each stem is saved as soon as it is done, so an interruption only costs the stem in progress (`other` and `reverb` come
 last, because they are what remains). To lose no more than one chunk, add `--resume` from the start and run the same
 command again after an interruption:
 
@@ -222,7 +222,7 @@ downloaded to `~/.cache/stem-fission` on first use.
 | Option | Meaning |
 |---|---|
 | `--model` | `v1-Small` (default), `v1-Large` or `dereverb-v1-Large` |
-| `--stems` | Stems to save. With `v1-Large`, each of vocals, drums and bass is a separate network, so fewer stems means less time. `other` is what remains, so it needs all three. `v1-Small` always computes all four, so choosing fewer only saves files, not time. |
+| `--stems` | Stems to save, in the order to work on them. With `v1-Large`, each of vocals, drums and bass is a separate network, so fewer stems means less time. `other` is what remains, so it needs all three. `v1-Small` always computes all four, so choosing fewer only saves files, not time. |
 | `--quality` | `medium`, `high` or `highest` (see above). Not used by the dereverb model, which has a single pass. |
 | `--passes`, `--overlap` | Set the two parts of the quality setting separately. `--overlap 1.25` needs 48 chunks instead of 76 for 5 minutes; I have not judged its sound yet. |
 | `--skip-silence` | Chunks with a peak below this level are skipped (default −90 dBFS) |

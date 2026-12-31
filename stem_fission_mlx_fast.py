@@ -96,7 +96,7 @@ CONFIGS = {
                     spectral_heads=8, feature_layers=33, feature_dim=1024,
                     refinement_passes=3, strides=(1,)*8, conv_kernel=0,
                     value_gain=False, band_bias=False),
-        "separators": {  # separated and saved in this order
+        "separators": {  # default working order; --stems changes it
             ("drums",): "stem-fission-v1-Large-drums-d6cba0a7.pt",
             ("bass",): "stem-fission-v1-Large-bass-ebeedc44.pt",
             ("vocals",): "stem-fission-v1-Large-vocals-9b7b98a7.pt",
@@ -1010,7 +1010,8 @@ def save_stems(estimates,original,rate,resampled_length,wanted,residual,path_for
 def main():
     p=argparse.ArgumentParser(description='Meta Stem Fission in MLX, tuned for M1/M2 Macs')
     p.add_argument('audio'); p.add_argument('--model',choices=CONFIGS,default='v1-Small')
-    p.add_argument('--stems',nargs='+',choices=['vocals','drums','bass','other','reverb'])
+    p.add_argument('--stems',nargs='+',choices=['vocals','drums','bass','other','reverb'],
+                   help='stems to save, in the order to work on them (default: all)')
     p.add_argument('--quality',choices=QUALITY,
                    help='passes + overlap: medium = 1 pass, 2x overlap; high = 3 passes, 2x; highest = 3 passes, 4x '
                         '(not for dereverb-v1-Large, which has a single pass)')
@@ -1120,6 +1121,9 @@ def main():
     print(f'Audio read/resample: {time.perf_counter()-stage:.2f}s')
     stage=time.perf_counter()
     enc,seps=load_model(a.model,wanted,weights,compute_dtype)
+    if a.stems:  # work in the order given; separators needed only for the residual follow in their default order
+        rank=lambda names: min((a.stems.index(name) for name in names if name in a.stems),default=len(a.stems))
+        seps=dict(sorted(seps.items(),key=lambda item: rank(item[0])))
     print(f'Model load: {time.perf_counter()-stage:.2f}s')
     if a.compile_encoder:
         enc.enable_compile()
