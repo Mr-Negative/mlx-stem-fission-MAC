@@ -96,10 +96,10 @@ CONFIGS = {
                     spectral_heads=8, feature_layers=33, feature_dim=1024,
                     refinement_passes=3, strides=(1,)*8, conv_kernel=0,
                     value_gain=False, band_bias=False),
-        "separators": {
-            ("vocals",): "stem-fission-v1-Large-vocals-9b7b98a7.pt",
+        "separators": {  # separated and saved in this order
             ("drums",): "stem-fission-v1-Large-drums-d6cba0a7.pt",
             ("bass",): "stem-fission-v1-Large-bass-ebeedc44.pt",
+            ("vocals",): "stem-fission-v1-Large-vocals-9b7b98a7.pt",
         },
         "stems": ("vocals","drums","bass","other"), "residual": "other",
         "default_quality": "highest", "extend_edges": True,

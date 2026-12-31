@@ -137,7 +137,7 @@ def test_each_stem_is_saved_when_it_is_done(run, monkeypatch, tmp_path):
     interrupt_after(monkeypatch, 13)
     with pytest.raises(SystemExit, match="Stopped"):
         run(noise(20, 44100), 44100, *LARGE)
-    assert {p.name for p in tmp_path.iterdir()} == {"song.wav", "song_vocals.wav", "song_drums.wav"}
+    assert {p.name for p in tmp_path.iterdir()} == {"song.wav", "song_drums.wav", "song_bass.wav"}
 
 
 def test_resume_continues_with_identical_output(run, monkeypatch, tmp_path):
@@ -151,18 +151,18 @@ def test_resume_continues_with_identical_output(run, monkeypatch, tmp_path):
             run(audio, 48000, *LARGE, "--resume")
     (folder,) = tmp_path.glob("*.partial")
     # the test writes the song again for every run, so its file header (a time stamp) may differ
-    damaged = folder / "drums_00001.npy"
+    damaged = folder / "bass_00001.npy"
     damaged.write_bytes(damaged.read_bytes()[:1000])
 
     computed = interrupt_after(monkeypatch, None)
     # neither a short test nor other settings may touch the saved chunks
-    run(audio, 48000, *LARGE, "--resume", "--max-chunks", "2", "--stems", "vocals")
+    run(audio, 48000, *LARGE, "--resume", "--max-chunks", "2", "--stems", "drums")
     assert computed == []
-    run(audio, 48000, "--model", "v1-Large", "--quality", "medium", "--resume", "--stems", "vocals")
-    assert computed == [("vocals",)] * 6
+    run(audio, 48000, "--model", "v1-Large", "--quality", "medium", "--resume", "--stems", "drums")
+    assert computed == [("drums",)] * 6
     computed.clear()
     stems = run(audio, 48000, *LARGE, "--resume")
-    assert computed == [("drums",)] * 5 + [("bass",)] * 6
+    assert computed == [("bass",)] * 5 + [("vocals",)] * 6
     assert not list(tmp_path.glob("*.partial"))
     for name, (data, _) in expected.items():
         np.testing.assert_array_equal(stems[name][0], data)

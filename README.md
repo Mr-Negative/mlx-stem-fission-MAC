@@ -196,7 +196,7 @@ python stem_fission_mlx_fast.py song.wav --model v1-Small
 python stem_fission_mlx_fast.py vocals.wav --model dereverb-v1-Large
 ```
 
-Each stem is saved as soon as it is done, so an interruption only costs the stem in progress (`other` and `reverb` come
+`v1-Large` separates drums, then bass, then vocals. Each stem is saved as soon as it is done, so an interruption only costs the stem in progress (`other` and `reverb` come
 last, because they are what remains). To lose no more than one chunk, add `--resume` from the start and run the same
 command again after an interruption:
 
